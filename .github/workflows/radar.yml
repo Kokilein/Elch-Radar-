@@ -4,7 +4,7 @@ on:
   schedule:
     # ~12-Minuten-Takt abseits der vollen Viertelstunden
     - cron: '6,18,31,43,54 * * * *'
-# Erlaubt dir zusätzlich, das Skript jederzeit manuell per Klick zu starten
+  # Erlaubt dir zusätzlich, das Skript jederzeit manuell per Klick zu starten
   workflow_dispatch:
 
 # Verhindert, dass sich zwei Durchläufe gleichzeitig in die Quere kommen
@@ -52,7 +52,7 @@ jobs:
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "ElchBot"
-          git add seen_moose.json || true
-          git commit -m "Update seen moose" || exit 0
+          git add seen_moose.json cameras_cache.json || true
+          git commit -m "Update seen moose & cameras cache" || exit 0
           git pull --rebase
           git push

@@ -45,6 +45,7 @@ ANIMAL_CLASSES = {
 CONFIDENCE_THRESHOLD = 0.50
 MAX_BOX_AREA_RATIO = 0.20  # Maximal 20 % der Bildfläche erlaubt (filtert Bäume/Schneeflächen)
 MAX_ALERTS_PER_RUN = 5
+BATCH_SIZE = 16  # Anzahl der Bilder, die YOLO gleichzeitig im Paket verarbeitet
 
 HISTORY_FILE = "seen_moose.json"
 if os.path.exists(HISTORY_FILE):
@@ -180,6 +181,38 @@ def send_telegram(image_path, caption):
     return False
 
 
+def evaluate_result(item, r, hits):
+    img_h, img_w = r.orig_shape
+    img_area = img_h * img_w
+    valid_indices = []
+    best_conf = 0.0
+    best_label = None
+
+    for idx, box in enumerate(r.boxes):
+        cls_id = int(box.cls[0])
+        conf = float(box.conf[0])
+
+        # Flächen-Check gegen Riesen-Boxen (Bäume, Schneeflächen)
+        x1, y1, x2, y2 = box.xyxy[0].tolist()
+        area_ratio = ((x2 - x1) * (y2 - y1)) / img_area
+        if area_ratio > MAX_BOX_AREA_RATIO:
+            continue
+
+        valid_indices.append(idx)
+
+        if cls_id in ANIMAL_CLASSES and conf > best_conf:
+            best_conf = conf
+            best_label = ANIMAL_CLASSES[cls_id]
+
+    if best_label is not None:
+        if len(valid_indices) < len(r.boxes):
+            r.boxes = r.boxes[valid_indices]
+        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", item["id"])
+        out_file = f"hit_{safe_id}.jpg"
+        r.save(filename=out_file)
+        hits.append((best_conf, best_label, item, out_file))
+
+
 def main():
     cameras = get_nvdb_cameras()
     print(f"Prüfe {len(cameras)} Kameras in ganz Norwegen...")
@@ -188,7 +221,7 @@ def main():
         print("Abbruch: Keine Kameras gefunden.")
         return
 
-    with ThreadPoolExecutor(max_workers=30) as executor:
+    with ThreadPoolExecutor(max_workers=60) as executor:
         nested_results = list(executor.map(download_camera_images, cameras))
 
     flat_results = [entry for group in nested_results for entry in group]
@@ -196,58 +229,39 @@ def main():
     print(f"Download-Statistik: {dict(status_counts)}")
 
     downloaded = [item for status, item in flat_results if status == "ok" and item]
-    print(f"{len(downloaded)} neue Kamerabilder geladen. Starte Elch-Erkennung...")
+    print(f"{len(downloaded)} neue Kamerabilder geladen. Starte Elch-Erkennung (Batch-Größe {BATCH_SIZE})...")
 
     hits = []
-    for item in downloaded:
-        filename = item["filename"]
+    for i in range(0, len(downloaded), BATCH_SIZE):
+        batch = downloaded[i:i + BATCH_SIZE]
+        filenames = [item["filename"] for item in batch]
+
         try:
             results = model(
-                filename,
+                filenames,
                 conf=CONFIDENCE_THRESHOLD,
                 classes=list(ANIMAL_CLASSES.keys()),
                 verbose=False
             )
-            best_conf = 0.0
-            best_label = None
-            best_result = None
-
-            for r in results:
-                img_h, img_w = r.orig_shape
-                img_area = img_h * img_w
-                valid_indices = []
-
-                for idx, box in enumerate(r.boxes):
-                    cls_id = int(box.cls[0])
-                    conf = float(box.conf[0])
-
-                    # Flächen-Check gegen Riesen-Boxen (Bäume, Schneeflächen)
-                    x1, y1, x2, y2 = box.xyxy[0].tolist()
-                    area_ratio = ((x2 - x1) * (y2 - y1)) / img_area
-                    if area_ratio > MAX_BOX_AREA_RATIO:
-                        continue
-
-                    valid_indices.append(idx)
-
-                    if cls_id in ANIMAL_CLASSES and conf > best_conf:
-                        best_conf = conf
-                        best_label = ANIMAL_CLASSES[cls_id]
-                        best_result = r
-
-                # Nur gültige Boxen im Ergebnis behalten, damit keine riesigen Fehl-Boxen gezeichnet werden
-                if best_result is r and len(valid_indices) < len(r.boxes):
-                    r.boxes = r.boxes[valid_indices]
-
-            if best_result is not None:
-                safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", item["id"])
-                out_file = f"hit_{safe_id}.jpg"
-                best_result.save(filename=out_file)
-                hits.append((best_conf, best_label, item, out_file))
+            for item, r in zip(batch, results):
+                evaluate_result(item, r, hits)
         except Exception as e:
-            print(f"Analysefehler bei {item['name']}: {e}")
+            print(f"Batch-Fallback wegen Fehler ({e}), prüfe Paket einzeln...")
+            for item in batch:
+                try:
+                    single_res = model(
+                        item["filename"],
+                        conf=CONFIDENCE_THRESHOLD,
+                        classes=list(ANIMAL_CLASSES.keys()),
+                        verbose=False
+                    )
+                    evaluate_result(item, single_res[0], hits)
+                except Exception as single_e:
+                    print(f"Analysefehler bei {item['name']}: {single_e}")
         finally:
-            if os.path.exists(filename):
-                os.remove(filename)
+            for fn in filenames:
+                if os.path.exists(fn):
+                    os.remove(fn)
 
     hits.sort(key=lambda x: x[0], reverse=True)
     print(f"Gefundene Treffer über {int(CONFIDENCE_THRESHOLD * 100)}%: {len(hits)}")
@@ -273,3 +287,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+ 

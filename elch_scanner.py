@@ -31,17 +31,19 @@ FYLKER = {
 
 model = YOLO("yolov8s.pt")
 
-ANIMAL_CLASSES = {15: "Katze/Luchs",
+# Nur Tiere, die in Norwegen vorkommen (Exoten wie Elefant, Zebra, Giraffe sind raus)
+ANIMAL_CLASSES = {
+    14: "Vogel/Seeadler",
+    15: "Katze/Luchs",
     16: "Hund/Fuchs/Wolf",
     17: "Pferd/Elch",
     18: "Schaf/Rentier",
     19: "Kuh/Elch",
-    20: "Elefant/Großtier",
-    21: "Bär/Vielfraß",
-    22: "Zebra/Großtier",
-    23: "Giraffe/Elch"}
+    21: "Bär/Vielfraß"
+}
 
 CONFIDENCE_THRESHOLD = 0.50
+MAX_BOX_AREA_RATIO = 0.20  # Maximal 20 % der Bildfläche erlaubt (filtert Bäume/Schneeflächen)
 MAX_ALERTS_PER_RUN = 5
 
 HISTORY_FILE = "seen_moose.json"
@@ -211,13 +213,30 @@ def main():
             best_result = None
 
             for r in results:
-                for box in r.boxes:
+                img_h, img_w = r.orig_shape
+                img_area = img_h * img_w
+                valid_indices = []
+
+                for idx, box in enumerate(r.boxes):
                     cls_id = int(box.cls[0])
                     conf = float(box.conf[0])
+
+                    # Flächen-Check gegen Riesen-Boxen (Bäume, Schneeflächen)
+                    x1, y1, x2, y2 = box.xyxy[0].tolist()
+                    area_ratio = ((x2 - x1) * (y2 - y1)) / img_area
+                    if area_ratio > MAX_BOX_AREA_RATIO:
+                        continue
+
+                    valid_indices.append(idx)
+
                     if cls_id in ANIMAL_CLASSES and conf > best_conf:
                         best_conf = conf
                         best_label = ANIMAL_CLASSES[cls_id]
                         best_result = r
+
+                # Nur gültige Boxen im Ergebnis behalten, damit keine riesigen Fehl-Boxen gezeichnet werden
+                if best_result is r and len(valid_indices) < len(r.boxes):
+                    r.boxes = r.boxes[valid_indices]
 
             if best_result is not None:
                 safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", item["id"])

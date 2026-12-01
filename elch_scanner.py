@@ -48,6 +48,8 @@ MAX_ALERTS_PER_RUN = 5
 BATCH_SIZE = 16  # Anzahl der Bilder, die YOLO gleichzeitig im Paket verarbeitet
 
 HISTORY_FILE = "seen_moose.json"
+CAMERAS_CACHE_FILE = "cameras_cache.json"
+
 if os.path.exists(HISTORY_FILE):
     with open(HISTORY_FILE, "r") as f:
         seen_images = set(json.load(f))
@@ -59,65 +61,82 @@ def get_nvdb_cameras():
     cameras = []
     seen_ids = set()
 
-    url = "https://nvdbapiles.atlas.vegvesen.no/vegobjekter/api/v4/vegobjekter/163?inkluder=egenskaper,lokasjon&antall=1000"
+    url = "https://nvdbapiles.atlas.vegvesen.no/vegobjekter/api/v4/vegobjekter/163?inkluder=egenskaper,lokasjon&antall=400"
     nvdb_headers = {
         "User-Agent": HEADERS["User-Agent"],
         "Accept": "application/vnd.vegvesen.nvdb-v4+json, application/json",
         "X-Client": "elch-radar-norwegen"
     }
 
+    page = 1
     while url:
-        try:
-            res = requests.get(url, headers=nvdb_headers, timeout=25)
-            if res.status_code != 200:
-                print(f"NVDB-Fehler: Status {res.status_code}")
-                break
-            data = res.json()
-            for obj in data.get("objekter", []):
-                egenskaper = obj.get("egenskaper", [])
-                msr_id = None
-                direct_url = None
-                place = None
+        data = None
+        for attempt in range(1, 4):  # Bis zu 3 Versuche pro Seite
+            try:
+                res = requests.get(url, headers=nvdb_headers, timeout=45)
+                if res.status_code == 200:
+                    data = res.json()
+                    break
+                print(f"NVDB-Fehler (Seite {page}, Versuch {attempt}): Status {res.status_code}")
+            except Exception as e:
+                print(f"NVDB-Timeout/Fehler (Seite {page}, Versuch {attempt}): {e}")
+            time.sleep(3 * attempt)
 
-                for eg in egenskaper:
-                    eg_id = eg.get("id")
-                    val = eg.get("verdi")
-                    navn = str(eg.get("navn", "")).lower()
-
-                    if (eg_id == 12211 or "måleutstyrsnummer" in navn) and val is not None:
-                        msr_id = re.sub(r"\.0$", "", str(val).strip())
-                    elif isinstance(val, str) and "kamera.atlas.vegvesen.no/api/images/" in val:
-                        direct_url = val.strip()
-                        if not msr_id:
-                            msr_id = val.rstrip("/").split("/")[-1]
-                    elif isinstance(val, str) and any(k in navn for k in ("stedsnavn", "navn", "beskrivelse", "plassering", "tittel")):
-                        if not place and navn != "type kamera":
-                            place = val.strip()
-
-                if not msr_id or msr_id in seen_ids:
-                    continue
-                seen_ids.add(msr_id)
-
-                lok = obj.get("lokasjon", {})
-                vegsys = lok.get("vegsystemreferanser", [])
-                road = vegsys[0].get("kortform", "").split(" ")[0] if vegsys else ""
-                fylke_ids = lok.get("fylker", [])
-                region = FYLKER.get(fylke_ids[0], "Norwegen") if fylke_ids else "Norwegen"
-
-                title = f"{place or 'Kamera ' + msr_id} – {road}" if road else (place or f"Kamera {msr_id}")
-                cameras.append({
-                    "id": msr_id,
-                    "name": f"{title} ({region})",
-                    "direct_url": direct_url
-                })
-
-            next_url = data.get("metadata", {}).get("neste", {}).get("href")
-            url = next_url if next_url and next_url != url else None
-        except Exception as e:
-            print(f"NVDB-Hinweis: {e}")
+        if not data:
+            print(f"Abbruch beim Nachladen ab Seite {page}. Nutze bisher geladene Kameras.")
             break
 
-    print(f"NVDB-Auswertung: {len(cameras)} Kameras mit MSR-Nummer gefunden.")
+        for obj in data.get("objekter", []):
+            egenskaper = obj.get("egenskaper", [])
+            msr_id = None
+            direct_url = None
+            place = None
+
+            for eg in egenskaper:
+                eg_id = eg.get("id")
+                val = eg.get("verdi")
+                navn = str(eg.get("navn", "")).lower()
+
+                if (eg_id == 12211 or "måleutstyrsnummer" in navn) and val is not None:
+                    msr_id = re.sub(r"\.0$", "", str(val).strip())
+                elif isinstance(val, str) and "kamera.atlas.vegvesen.no/api/images/" in val:
+                    direct_url = val.strip()
+                    if not msr_id:
+                        msr_id = val.rstrip("/").split("/")[-1]
+                elif isinstance(val, str) and any(k in navn for k in ("stedsnavn", "navn", "beskrivelse", "plassering", "tittel")):
+                    if not place and navn != "type kamera":
+                        place = val.strip()
+
+            if not msr_id or msr_id in seen_ids:
+                continue
+            seen_ids.add(msr_id)
+
+            lok = obj.get("lokasjon", {})
+            vegsys = lok.get("vegsystemreferanser", [])
+            road = vegsys[0].get("kortform", "").split(" ")[0] if vegsys else ""
+            fylke_ids = lok.get("fylker", [])
+            region = FYLKER.get(fylke_ids[0], "Norwegen") if fylke_ids else "Norwegen"
+
+            title = f"{place or 'Kamera ' + msr_id} – {road}" if road else (place or f"Kamera {msr_id}")
+            cameras.append({
+                "id": msr_id,
+                "name": f"{title} ({region})",
+                "direct_url": direct_url
+            })
+
+        next_url = data.get("metadata", {}).get("neste", {}).get("href")
+        url = next_url if next_url and next_url != url else None
+        page += 1
+
+    if cameras:
+        with open(CAMERAS_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cameras, f, ensure_ascii=False)
+    elif os.path.exists(CAMERAS_CACHE_FILE):
+        print("NVDB nicht erreichbar – lade Kameraliste aus lokalem Cache...")
+        with open(CAMERAS_CACHE_FILE, "r", encoding="utf-8") as f:
+            cameras = json.load(f)
+
+    print(f"NVDB-Auswertung: {len(cameras)} Kameras mit MSR-Nummer bereit.")
     return cameras
 
 
@@ -287,4 +306,3 @@ def main():
 
 if __name__ == "__main__":
     main()
- 

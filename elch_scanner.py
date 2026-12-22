@@ -42,8 +42,8 @@ ANIMAL_CLASSES = {
     21: "Bär/Vielfraß"
 }
 
-CONFIDENCE_THRESHOLD = 0.50
-MAX_BOX_AREA_RATIO = 0.14  # Maximal 14 % der Bildfläche erlaubt (filtert Bäume/Schneeflächen)
+CONFIDENCE_THRESHOLD = 0.55
+MAX_BOX_AREA_RATIO = 0.16  # Maximal 14 % der Bildfläche erlaubt (filtert Bäume/Schneeflächen)
 MAX_ALERTS_PER_RUN = 5
 BATCH_SIZE = 16  # Anzahl der Bilder, die YOLO gleichzeitig im Paket verarbeitet
 
